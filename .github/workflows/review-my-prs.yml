@@ -1,0 +1,29 @@
+name: Review my PRs
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+concurrency: review-my-prs
+permissions:
+  contents: read
+  actions: write   # only to keep this schedule from being auto-disabled after 60 idle days
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Keep the schedule alive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/review-my-prs.yml/enable"
+      - uses: actions/checkout@v4
+      - run: npm install -g @anthropic-ai/claude-code
+      - name: Apply /provider /model commands and review new commits
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}                                  # classic PAT, public_repo scope
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}  # from: claude setup-token
+          NEURALWATT_API_KEY: ${{ secrets.NEURALWATT_API_KEY }}
+          AUTHOR: ${{ github.repository_owner }}
+          HUB_REPO: ${{ github.repository }}
+          DEFAULT_PROVIDER: nw
+        run: python3 pr-review/review.py
