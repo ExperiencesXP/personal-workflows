@@ -35,12 +35,14 @@ jobs:
         run: |
           python3 pr-review/review.py collect
           cp pr-review/review.py batch/review.py
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - if: steps.collect.outputs.review == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: review-input
           path: batch
           retention-days: 1
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - if: steps.collect.outputs.publish == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: review-routing
           path: work
@@ -51,7 +53,7 @@ jobs:
     needs: collect
     if: needs.collect.outputs.review == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions: {}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -59,7 +61,7 @@ jobs:
           name: review-input
           path: batch
       - if: needs.collect.outputs.claude == 'true'
-        run: npm install -g @anthropic-ai/claude-code
+        run: npm install -g @anthropic-ai/claude-code@2.1.352
       - env:
           NEURALWATT_API_KEY: ${{ secrets.NEURALWATT_API_KEY }}
           REVIEW_REQUEST_USD: ${{ vars.REVIEW_REQUEST_USD }}
