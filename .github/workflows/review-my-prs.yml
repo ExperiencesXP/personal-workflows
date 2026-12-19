@@ -3,8 +3,6 @@ on:
   schedule:
     - cron: '*/10 * * * *'
   workflow_dispatch:
-  repository_dispatch:
-    types: [review-wake]
 
 permissions: {}
 concurrency:
@@ -12,75 +10,71 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Read-only: discovers the owner's PRs, applies commands, fetches immutable diffs.
   collect:
-    if: github.event.repository.private && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       issues: read
     outputs:
-      work: ${{ steps.collect.outputs.work }}
-      deliver: ${{ steps.collect.outputs.deliver }}
+      review: ${{ steps.collect.outputs.review }}
+      claude: ${{ steps.collect.outputs.claude }}
+      publish: ${{ steps.collect.outputs.publish }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - id: collect
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           HUB_REPO: ${{ github.repository }}
-          HUB_TOKEN: ${{ github.token }}
-          INBOX_ISSUE: ${{ vars.REVIEW_INBOX_ISSUE }}
-          REVIEW_REPOS: ${{ vars.REVIEW_REPOS }}
-          REVIEW_APP_ID: ${{ vars.REVIEW_APP_ID }}
-          REVIEW_APP_KEY: ${{ secrets.REVIEW_APP_KEY }}
-          BUDGET_EPOCH: ${{ vars.REVIEW_BUDGET_EPOCH }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+          OWNER_LOGIN: ${{ github.repository_owner }}
+          REVIEW_BUDGET_EPOCH: ${{ vars.REVIEW_BUDGET_EPOCH }}
         run: |
-          mkdir -p batch routing
           python3 pr-review/review.py collect
           cp pr-review/review.py batch/review.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: review-input
           path: batch
-          if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: review-routing
-          path: routing
-          if-no-files-found: error
+          path: work
           retention-days: 1
 
+  # Model credentials only: no GitHub token, no checkout of PR code.
   review:
     needs: collect
-    if: needs.collect.outputs.work == 'true'
+    if: needs.collect.outputs.review == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions: {}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: review-input
           path: batch
+      - if: needs.collect.outputs.claude == 'true'
+        run: npm install -g @anthropic-ai/claude-code
       - env:
           NEURALWATT_API_KEY: ${{ secrets.NEURALWATT_API_KEY }}
           REVIEW_REQUEST_USD: ${{ vars.REVIEW_REQUEST_USD }}
-          REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
-          REVIEW_EFFORT: ${{ vars.REVIEW_EFFORT }}
-        run: |
-          mkdir -p results
-          python3 batch/review.py review
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: python3 batch/review.py review
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: review-results
           path: results
-          if-no-files-found: error
           retention-days: 1
 
-  record:
+  # Writes: settings issue (GITHUB_TOKEN) and PR comments (GH_PAT, as you).
+  publish:
     needs: [collect, review]
-    if: needs.review.result == 'success'
+    if: always() && !cancelled() && needs.collect.result == 'success' && needs.collect.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -93,43 +87,17 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: review-routing
-          path: routing
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+          path: work
+      - if: needs.review.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: review-results
           path: results
       - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_PAT: ${{ secrets.GH_PAT }}
           HUB_REPO: ${{ github.repository }}
-          HUB_TOKEN: ${{ github.token }}
-          INBOX_ISSUE: ${{ vars.REVIEW_INBOX_ISSUE }}
-          BUDGET_EPOCH: ${{ vars.REVIEW_BUDGET_EPOCH }}
-        run: python3 pr-review/review.py record
-
-  publish:
-    needs: [collect, record]
-    if: |
-      always() && !cancelled() && needs.collect.result == 'success' &&
-      needs.collect.outputs.deliver == 'true' &&
-      (needs.record.result == 'success' || needs.record.result == 'skipped')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: review-routing
-          path: routing
-      - env:
-          HUB_REPO: ${{ github.repository }}
-          HUB_TOKEN: ${{ github.token }}
-          INBOX_ISSUE: ${{ vars.REVIEW_INBOX_ISSUE }}
-          REVIEW_REPOS: ${{ vars.REVIEW_REPOS }}
-          REVIEW_APP_ID: ${{ vars.REVIEW_APP_ID }}
-          REVIEW_APP_KEY: ${{ secrets.REVIEW_APP_KEY }}
-          REVIEW_APP_BOT: ${{ vars.REVIEW_APP_BOT }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+          OWNER_LOGIN: ${{ github.repository_owner }}
+          REVIEW_BUDGET_EPOCH: ${{ vars.REVIEW_BUDGET_EPOCH }}
         run: python3 pr-review/review.py publish

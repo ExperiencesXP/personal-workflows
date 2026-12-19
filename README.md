@@ -1,32 +1,53 @@
 # personal-workflows
 
-Personal GitHub workflows. **Review my PRs** automatically reviews eligible PRs on explicitly configured repositories and keeps a private inbox. Repositories where the reviewer App is installed can also opt into commit-specific reviews on the PR itself.
+Personal GitHub workflows.
 
-## Set up the automatic reviewer
+## Review my PRs (`review-my-prs.yml`)
 
-1. Put this workflow and the `pr-review/` directory on the default branch of an **ExperiencesXP-owned private GitHub repository**. Enable Issues there and create a private review inbox issue. The public source repository is intentionally not a deployment target.
-2. Set repository variables:
-   - `REVIEW_INBOX_ISSUE`: the private inbox issue number.
-   - `REVIEW_REPOS`: a JSON mapping such as `{"yapfast/yapfast":"inbox"}`. Add repositories you control or have permission to publish to with mode `post`. Listing a repository opts its reviewed diffs into transfer to the configured model provider.
-   - `REVIEW_REQUEST_USD`: a positive per-request preflight estimate cap, in USD; choose your own amount.
-   - Optional `REVIEW_MODEL` (default `nw-flash`), `REVIEW_EFFORT` (default `high`), and `REVIEW_BUDGET_EPOCH` (default `1`; change after fixing a budget block to allow a fresh attempt).
-3. Store a **dedicated, capped** NeuralWatt key under the `NEURALWATT_API_KEY` secret. Its key allowance must cover the per-request ceiling. [Allowances](https://docs.neuralwatt.com/guides/allowances) bound account exposure; free energy can give way to normal billing and the per-request cap is a preflight estimate, not a free-only switch.
-4. For private source repos or PR posting, install a GitHub App on selected repositories with **Contents: read** and **Pull requests: write** as needed. Set `REVIEW_APP_ID` and `REVIEW_APP_BOT` (the actual `slug[bot]` login) as variables and `REVIEW_APP_KEY` as a secret. The workflow asks for read-only access during discovery and mints a separate, repository-scoped installation token to publish. Public upstream repositories can use inbox mode without an App installation.
+Every 10 minutes (GitHub may delay scheduled runs), this finds each open, non-draft pull request I've authored in any **public** repository and posts an AI review as a comment on the PR. Each commit is reviewed once; a new push gets a new review. Every review ends with the exact model that served it, the effort actually applied, and the commit reviewed.
 
-The schedule requests a sweep every ten minutes; GitHub can delay it. A trusted App webhook relay can dispatch `review-wake` for immediate sweeps on ready-for-review, new commits and comment events. The workflow ignores event payload targets and discovers eligible PRs itself. The relay is not part of this deployment. A closed or draft PR is skipped. Reviews are keyed by PR, head commit and explicit rerun request; the diff uses immutable commit IDs. Delivery retries use the stored inbox result. Temporary model failures back off; budget rejections stay blocked until policy changes or an explicit rerun. Usage receipts stay private. Short-lived Actions artifacts include inputs and results, so restrict hub access to people authorized to read those diffs.
+Nothing is installed on the repositories I contribute to. This hub must stay public: that keeps Actions free, and the workflow refuses to run in a private repository. PRs in private repositories are skipped, so their code never passes through this public hub.
 
-### Optional PR commands
+### Commands
 
-Post one command in a comment on the relevant PR. Only the configured owner's numeric GitHub identity is recognized. Keep toggle comments in place.
+Comment them on the **Review settings** issue (created on the first run) or on any of my open PRs. Only my own comments are obeyed. Several can share one comment, separated by commas: `/provider` is applied first, then `/model`, then `/effort`. A command posted on a PR also re-reviews that PR.
 
 | Command | Effect |
 | --- | --- |
-| `/review off` | Pause this PR |
-| `/review on` | Resume automatic review of this PR |
-| `/review rerun` or `/review` | Queue another review on the next sweep, if enabled |
+| `/provider nw` \| `claude` \| `google` | Switch provider; the model resets to that provider's flash default |
+| `/model <id>` | e.g. `/model kimi-k3.1-pro`, `/model claude opus-5.5`. Close misspellings of NeuralWatt IDs are corrected and reported |
+| `/model flash` | `nw-flash` (NeuralWatt's tracking alias), `haiku` (newest Claude Haiku) |
+| `/effort none` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh` \| `max` | Reasoning effort (default `high`) |
+| `/review` | On a PR: re-review it now |
+| `/review off` \| `/review on` | On a PR: pause or resume automatic reviews |
 
-### Provider routes
+`google` needs the Antigravity CLI signed in on the machine running the job, which GitHub-hosted runners can't do; it reports that instead of reviewing.
 
-The shared inbox currently uses NeuralWatt's text API. The model job receives an immutable diff and only the NeuralWatt key; it does not check out PR code, run model tools or receive a GitHub posting token. Use [Claude Code's GitHub Action](https://code.claude.com/docs/en/github-actions) for its documented subscription setup or [Codex's GitHub integration](https://learn.chatgpt.com/docs/third-party/github) where enabled. Those native integrations run separately and do not feed this inbox. The shared reviewer does not silently switch to another provider or paid API.
+### Setup
 
-Run the offline regression suite with `python3 -m unittest discover -s pr-review -v`.
+Secrets:
+
+| Secret | Source |
+| --- | --- |
+| `GH_PAT` | Classic personal access token with only the `public_repo` scope. Posts the review comments, as me |
+| `NEURALWATT_API_KEY` | A dedicated NeuralWatt key **with its own allowance**. The reviewer refuses to use a key without one |
+| `CLAUDE_CODE_OAUTH_TOKEN` | `claude setup-token` (only needed for `/provider claude`) |
+
+Variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `REVIEW_REQUEST_USD` | Required for NeuralWatt: the per-request cost cap, sent as `X-Request-Allowance-USD` |
+| `REVIEW_BUDGET_EPOCH` | Optional. After a budget block (HTTP 402), change this value to allow a new attempt |
+
+Then run **Review my PRs** once from the Actions tab.
+
+### How it's split
+
+- **collect** (read-only `GITHUB_TOKEN`): finds PRs, applies commands, fetches the diff between immutable commit IDs.
+- **review** (model credentials only, no GitHub token, no checkout of PR code): sends each diff to the provider.
+- **publish** (`GITHUB_TOKEN` for this repo's issues, `GH_PAT` for PR comments): checks the PR head hasn't moved, posts the review, and records failures once in the settings issue.
+
+Model output is treated as untrusted: `@`-mentions are neutralised and hidden markers stripped before posting. Temporary provider failures back off 45 minutes and stop after 3 attempts; budget blocks wait for `REVIEW_BUDGET_EPOCH` to change; other failures wait for `/review`.
+
+Run the offline tests with `python3 -m unittest discover -s pr-review -v`.
